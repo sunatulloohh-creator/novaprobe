@@ -1,0 +1,36 @@
+name: Build iPhone test app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install project generator
+        run: brew install xcodegen
+      - name: Test packet codec
+        run: sh Tests/run.sh
+      - name: Generate project
+        run: xcodegen generate --spec project.yml
+      - name: Compile for iPhone without signing
+        run: >-
+          xcodebuild -project NovaProbe.xcodeproj -scheme NovaProbe
+          -configuration Release -sdk iphoneos -destination 'generic/platform=iOS'
+          -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package unsigned IPA for local signing
+        run: |
+          mkdir -p build/package/Payload
+          cp -R build/Build/Products/Release-iphoneos/NovaProbe.app build/package/Payload/
+          cd build/package
+          zip -qr ../NovaProbe-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NovaProbe-unsigned
+          path: build/NovaProbe-unsigned.ipa
+          retention-days: 3
+          if-no-files-found: error

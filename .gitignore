@@ -1,0 +1,11 @@
+client.json
+*.ipa
+*.p12
+*.mobileprovision
+*.pem
+*.key
+.env*
+build/
+Generated/
+*.xcodeproj/
+.DS_Store
