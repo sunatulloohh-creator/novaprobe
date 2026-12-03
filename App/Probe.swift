@@ -2,6 +2,23 @@ import Foundation
 import Security
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    private let lock = NSLock()
+    private var observations: [String] = []
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let rows = metrics.transactionMetrics.map { item -> String in
+            func duration(_ start: Date?, _ end: Date?) -> String {
+                guard let start = start, let end = end else { return "нет завершённого измерения" }
+                return "\(Int(end.timeIntervalSince(start)*1000)) мс"
+            }
+            return "DNS: \(duration(item.domainLookupStartDate, item.domainLookupEndDate)); TCP: \(duration(item.connectStartDate, item.connectEndDate)); TLS: \(duration(item.secureConnectionStartDate, item.secureConnectionEndDate)); повторное соединение: \(item.isReusedConnection)"
+        }
+        lock.lock(); observations = rows; lock.unlock()
+    }
+    func report() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return observations.isEmpty ? "Метрики соединения недоступны." : observations.joined(separator: "\n")
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -18,6 +35,7 @@ struct ProbeResult {
 final class Probe {
     private let config: Configuration
     private let http: URLSession
+    private let delegate: NoRedirect
     private struct Hello: Decodable {
         let session: String
         let address: String
@@ -27,6 +45,8 @@ final class Probe {
 
     init(_ config: Configuration) {
         self.config = config
+        let observer = NoRedirect()
+        delegate = observer
         let settings = URLSessionConfiguration.ephemeral
         settings.tlsMinimumSupportedProtocolVersion = .TLSv13
         settings.timeoutIntervalForRequest = 8
@@ -36,7 +56,27 @@ final class Probe {
         settings.urlCredentialStorage = nil
         settings.httpShouldSetCookies = false
         settings.waitsForConnectivity = false
-        http = URLSession(configuration: settings, delegate: NoRedirect(), delegateQueue: nil)
+        http = URLSession(configuration: settings, delegate: observer, delegateQueue: nil)
+    }
+
+    func diagnose() async -> String {
+        defer { http.invalidateAndCancel() }
+        var lines = ["NovaProbe: диагностика HTTPS", "Дата UTC: \(ISO8601DateFormatter().string(from: Date()))", "Сервер: \(config.host):\(config.port)"]
+        do {
+            try config.validate()
+            guard let url = URL(string: "https://\(config.host):\(config.port)/v1/health") else {
+                throw NovaError.message("Неверный адрес")
+            }
+            // No owner token or session identifier is sent in this diagnostic.
+            let (_, response) = try await http.data(from: url)
+            lines.append("HTTP: \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        } catch {
+            let error = error as NSError
+            lines.append("Ошибка: \(error.domain), код \(error.code)")
+        }
+        lines.append(delegate.report())
+        lines.append("Отсутствие метрики не доказывает блокировку этого этапа. Сравните Wi-Fi и LTE при ограничениях и без них. Ключ не включён в отчёт.")
+        return lines.joined(separator: "\n")
     }
 
     private func request(_ method: String, _ path: String, _ body: Data?, _ status: Int) async throws -> Data {

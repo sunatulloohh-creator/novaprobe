@@ -10,6 +10,7 @@ struct ProbeView: View {
     @State private var config: Configuration?
     @State private var importing = false
     @State private var running = false
+    @State private var diagnostic = ""
     @State private var message = "Импортируйте личный client.json из пакета Windows."
 
     var body: some View {
@@ -34,6 +35,20 @@ struct ProbeView: View {
                         }
                     }.disabled(config == nil || running)
                     Text(message).textSelection(.enabled)
+                }
+                Section("Исследование ограничений") {
+                    Button("Диагностика соединения") {
+                        guard let config = config else { return }
+                        running = true
+                        Task { @MainActor in
+                            diagnostic = await Probe(config).diagnose()
+                            running = false
+                        }
+                    }.disabled(config == nil || running)
+                    if !diagnostic.isEmpty {
+                        Text(diagnostic).font(.footnote).textSelection(.enabled)
+                        ShareLink(item: diagnostic) { Text("Поделиться отчётом") }
+                    }
                 }
                 Section("Как проверить мобильную сеть") {
                     Text("Сначала выполните проверку по Wi-Fi. Затем отключите Wi-Fi в Настройках, включите мобильные данные и повторите тест. Другие VPN должны быть отключены.")
